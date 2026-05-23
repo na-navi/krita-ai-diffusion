@@ -500,6 +500,16 @@ class Settings(QObject):
     pi_api_port: int
     _pi_api_port = Setting("pi API Port", 8900, "Port for pi HTTP API server")
 
+    pi_api_agent_name: str
+    _pi_api_agent_name = Setting(
+        "pi API Agent Name",
+        "",
+        "Agent name shown in title bar (env PI_API_AGENT_NAME overrides)",
+    )
+
+    pi_api_dev_mode: bool
+    _pi_api_dev_mode = Setting("pi API Dev Mode", False, "Show API status in dock widget title bar")
+
     document_defaults: dict[str, Any]
     _document_defaults = Setting(_("Document Defaults"), {}, _("Recently used document settings"))
 

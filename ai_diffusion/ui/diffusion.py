@@ -4,7 +4,7 @@ import asyncio
 
 import krita
 from krita import DockWidget, Krita
-from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtCore import Qt, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
@@ -279,7 +279,12 @@ class WelcomeWidget(QWidget):
 class ImageDiffusionWidget(DockWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(_("AI Image Generation"))
+        self._update_title()
+
+        if settings.pi_api_dev_mode:
+            self._title_timer = QTimer(self)
+            self._title_timer.timeout.connect(self._update_title)
+            self._title_timer.start(5000)
         self._welcome = WelcomeWidget(root.server)
         self._generation = GenerationWidget()
         self._upscaling = UpscaleWidget()
@@ -301,6 +306,26 @@ class ImageDiffusionWidget(DockWidget):
         root.connection.state_changed.connect(self.update_content)
         root.auto_update.state_changed.connect(self.update_content)
         root.model_created.connect(self.register_model)
+
+    def _update_title(self):
+        import os
+
+        base = _("AI Image Generation")
+        try:
+            from ..pi_api import is_running
+
+            running = is_running()
+        except Exception:
+            running = False
+
+        if settings.pi_api_dev_mode:
+            agent = os.environ.get("PI_API_AGENT_NAME", settings.pi_api_agent_name or "pi")
+            port = settings.pi_api_port
+            status = "OK" if running else "DOWN"
+            self.setWindowTitle(f"{base} | {agent} @ :{port} {status}")
+        else:
+            tag = "API:ON" if running else "API:OFF"
+            self.setWindowTitle(f"{base} [{tag}]")
 
     def canvasChanged(self, canvas: krita.Canvas):
         if canvas is not None and canvas.view() is not None:

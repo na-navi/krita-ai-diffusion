@@ -244,7 +244,13 @@ class PiApiHandler(BaseHTTPRequestHandler):
     def _handle_jobs(self):
         model = _get_active_model()
         if not model:
-            return ApiResponse.error("No active document")
+            return ApiResponse.ok({
+                "queued": 0,
+                "executing": 0,
+                "progress": 0.0,
+                "finished": [],
+                "has_document": False,
+            })
 
         from .jobs import JobState
         jobs_data = {
@@ -252,6 +258,7 @@ class PiApiHandler(BaseHTTPRequestHandler):
             "executing": model.jobs.count(JobState.executing),
             "progress": model.progress,
             "finished": [],
+            "has_document": True,
         }
 
         finished = [j for j in model.jobs if j.state is JobState.finished]

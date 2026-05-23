@@ -9,6 +9,7 @@ param(
     [string]$KritaExe = "C:\Program Files\Krita (x64)\bin\krita.exe",
     [string]$OpenFile = "",
     [switch]$NoNewImage,
+    [switch]$ForceDeploy,
     [int]$NewImageWidth = 512,
     [int]$NewImageHeight = 512,
     [int]$TimeoutSec = 5
@@ -86,10 +87,35 @@ function Invoke-Check {
     }
 }
 
+function Test-AllowListMatches {
+    foreach ($relative in $AllowList) {
+        $source = Join-Path $SourceRoot $relative
+        $target = Join-Path $PykritaRoot $relative
+        if (-not (Test-Path -LiteralPath $source)) {
+            throw "missing source: $source"
+        }
+        if (-not (Test-Path -LiteralPath $target)) {
+            return $false
+        }
+        $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+        $targetHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
+        if ($sourceHash -ne $targetHash) {
+            return $false
+        }
+    }
+    return $true
+}
+
 function Invoke-Deploy {
     Assert-KritaClosed
     Assert-DeployTarget
     Assert-InsideDirectory $DeployTarget $PykritaRoot
+
+    if ((Test-AllowListMatches) -and -not $ForceDeploy) {
+        Write-Step "deploy skipped: allowlist already matches target"
+        Write-Step "use -ForceDeploy to create a fresh backup and copy anyway"
+        return
+    }
 
     $timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
     $backup = Join-Path $PykritaRoot "ai_diffusion.before_pi_api_v150_$timestamp"

@@ -1,11 +1,12 @@
 param(
-    [ValidateSet("check", "deploy", "restore", "smoke")]
+    [ValidateSet("check", "deploy", "restore", "smoke", "launch")]
     [string]$Action = "check",
 
     [string]$SourceRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path,
     [string]$PykritaRoot = (Join-Path $env:APPDATA "krita\pykrita"),
     [string]$BackupPath = "",
     [string]$BaseUrl = "http://127.0.0.1:8900",
+    [string]$KritaExe = "C:\Program Files\Krita (x64)\bin\krita.exe",
     [int]$TimeoutSec = 5
 )
 
@@ -144,9 +145,24 @@ function Invoke-Smoke {
     }
 }
 
+function Invoke-Launch {
+    if (-not (Test-Path -LiteralPath $KritaExe)) {
+        throw "Krita executable does not exist: $KritaExe"
+    }
+    $krita = Get-Process | Where-Object { $_.ProcessName -like "*krita*" }
+    if ($krita) {
+        $ids = ($krita | ForEach-Object { "$($_.ProcessName):$($_.Id)" }) -join ", "
+        Write-Step "Krita already running: $ids"
+        return
+    }
+    Start-Process -FilePath $KritaExe
+    Write-Step "launched: $KritaExe"
+}
+
 switch ($Action) {
     "check" { Invoke-Check }
     "deploy" { Invoke-Deploy }
     "restore" { Invoke-Restore }
     "smoke" { Invoke-Smoke }
+    "launch" { Invoke-Launch }
 }

@@ -7,6 +7,10 @@ param(
     [string]$BackupPath = "",
     [string]$BaseUrl = "http://127.0.0.1:8900",
     [string]$KritaExe = "C:\Program Files\Krita (x64)\bin\krita.exe",
+    [string]$OpenFile = "",
+    [switch]$NoNewImage,
+    [int]$NewImageWidth = 512,
+    [int]$NewImageHeight = 512,
     [int]$TimeoutSec = 5
 )
 
@@ -155,8 +159,19 @@ function Invoke-Launch {
         Write-Step "Krita already running: $ids"
         return
     }
-    Start-Process -FilePath $KritaExe
-    Write-Step "launched: $KritaExe"
+
+    $arguments = @("--nosplash")
+    if (-not [string]::IsNullOrWhiteSpace($OpenFile)) {
+        if (-not (Test-Path -LiteralPath $OpenFile)) {
+            throw "OpenFile does not exist: $OpenFile"
+        }
+        $arguments += $OpenFile
+    } elseif (-not $NoNewImage) {
+        $arguments += @("--new-image", "RGBA,U8,$NewImageWidth,$NewImageHeight")
+    }
+
+    Start-Process -FilePath $KritaExe -ArgumentList $arguments
+    Write-Step "launched: $KritaExe $($arguments -join ' ')"
 }
 
 switch ($Action) {

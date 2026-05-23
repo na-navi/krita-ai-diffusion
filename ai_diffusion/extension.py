@@ -52,10 +52,30 @@ class AIToolsExtension(Extension):
 
     def setup(self):
         eventloop.run(root.autostart(self._settings_dialog.connection.update_ui))
+        self._start_pi_api()
 
     def shutdown(self):
+        self._stop_pi_api()
         root.server.terminate()
         eventloop.stop()
+
+    def _start_pi_api(self):
+        if not settings.pi_api_enabled:
+            log.info("pi API disabled in settings")
+            return
+        try:
+            from .pi_api import start as pi_api_start
+            pi_api_start()
+            log.info("pi API server started")
+        except Exception as e:
+            log.warning(f"Failed to start pi API server: {e}")
+
+    def _stop_pi_api(self):
+        try:
+            from .pi_api import stop as pi_api_stop
+            pi_api_stop()
+        except Exception:
+            pass
 
     def _create_action(self, window: Window, name: str, func: Callable[[], None]):
         action = window.createAction(f"ai_diffusion_{name}", "", "")

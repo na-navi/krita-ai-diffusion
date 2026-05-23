@@ -492,6 +492,13 @@ class Settings(QObject):
         _("Write latest ComfyUI prompt to the log folder for test & debug"),
     )
 
+    # pi API
+    pi_api_enabled: bool
+    _pi_api_enabled = Setting("pi API", True, "Enable pi HTTP API server")
+
+    pi_api_port: int
+    _pi_api_port = Setting("pi API Port", 8900, "Port for pi HTTP API server")
+
     document_defaults: dict[str, Any]
     _document_defaults = Setting(_("Document Defaults"), {}, _("Recently used document settings"))
 

@@ -61,15 +61,17 @@ class AIToolsExtension(Extension):
         eventloop.stop()
 
     def _start_pi_api(self):
-        env_enabled = os.environ.get("KRITA_AI_PI_API", "") == "1"
-        if not (settings.pi_api_enabled or env_enabled):
-            log.info("pi API disabled (settings off, env KRITA_AI_PI_API not set to 1)")
+        # API is opened only when env KRITA_AI_PI_API=1 at Krita launch.
+        # There is no settings toggle: persistence across restarts would let the
+        # API stay open silently. -PiApi switch in scripts/krita_runtime.ps1
+        # sets this env per session.
+        if os.environ.get("KRITA_AI_PI_API", "") != "1":
+            log.info("pi API closed (env KRITA_AI_PI_API not set to 1)")
             return
-        source = "env KRITA_AI_PI_API=1" if env_enabled else "settings"
         try:
             from .pi_api import start as pi_api_start
             pi_api_start()
-            log.info(f"pi API server started (enabled via {source})")
+            log.info("pi API server started (env KRITA_AI_PI_API=1)")
         except Exception as e:
             log.warning(f"Failed to start pi API server: {e}")
 

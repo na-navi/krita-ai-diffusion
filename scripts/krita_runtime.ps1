@@ -10,6 +10,7 @@ param(
     [string]$OpenFile = "",
     [switch]$NoNewImage,
     [switch]$ForceDeploy,
+    [switch]$PiApi,
     [int]$NewImageWidth = 512,
     [int]$NewImageHeight = 512,
     [int]$TimeoutSec = 5
@@ -194,6 +195,14 @@ function Invoke-Launch {
         $arguments += $OpenFile
     } elseif (-not $NoNewImage) {
         $arguments += @("--new-image", "RGBA,U8,$NewImageWidth,$NewImageHeight")
+    }
+
+    if ($PiApi) {
+        $env:KRITA_AI_PI_API = "1"
+        Write-Step "pi API enabled via env KRITA_AI_PI_API=1"
+    } else {
+        Remove-Item Env:\KRITA_AI_PI_API -ErrorAction SilentlyContinue
+        Write-Step "pi API closed (no -PiApi switch)"
     }
 
     Start-Process -FilePath $KritaExe -ArgumentList $arguments

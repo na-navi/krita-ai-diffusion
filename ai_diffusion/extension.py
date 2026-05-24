@@ -1,3 +1,4 @@
+import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -60,13 +61,15 @@ class AIToolsExtension(Extension):
         eventloop.stop()
 
     def _start_pi_api(self):
-        if not settings.pi_api_enabled:
-            log.info("pi API disabled in settings")
+        env_enabled = os.environ.get("KRITA_AI_PI_API", "") == "1"
+        if not (settings.pi_api_enabled or env_enabled):
+            log.info("pi API disabled (settings off, env KRITA_AI_PI_API not set to 1)")
             return
+        source = "env KRITA_AI_PI_API=1" if env_enabled else "settings"
         try:
             from .pi_api import start as pi_api_start
             pi_api_start()
-            log.info("pi API server started")
+            log.info(f"pi API server started (enabled via {source})")
         except Exception as e:
             log.warning(f"Failed to start pi API server: {e}")
 

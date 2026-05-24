@@ -493,12 +493,10 @@ class Settings(QObject):
     )
 
     # pi API
-    pi_api_enabled: bool
-    _pi_api_enabled = Setting(
-        "pi API",
-        False,
-        "Enable pi HTTP API server (env KRITA_AI_PI_API=1 also enables at startup)",
-    )
+    # NOTE: enable/disable is controlled only by env KRITA_AI_PI_API=1 at Krita
+    # launch time. There is intentionally no settings.pi_api_enabled toggle:
+    # the server should be opened explicitly per session (e.g. via the
+    # scripts/krita_runtime.ps1 -PiApi switch), not persisted across restarts.
 
     pi_api_port: int
     _pi_api_port = Setting("pi API Port", 8900, "Port for pi HTTP API server")

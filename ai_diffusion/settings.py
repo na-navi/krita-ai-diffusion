@@ -494,7 +494,11 @@ class Settings(QObject):
 
     # pi API
     pi_api_enabled: bool
-    _pi_api_enabled = Setting("pi API", True, "Enable pi HTTP API server")
+    _pi_api_enabled = Setting(
+        "pi API",
+        False,
+        "Enable pi HTTP API server (env KRITA_AI_PI_API=1 also enables at startup)",
+    )
 
     pi_api_port: int
     _pi_api_port = Setting("pi API Port", 8900, "Port for pi HTTP API server")

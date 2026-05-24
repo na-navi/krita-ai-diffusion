@@ -1,5 +1,5 @@
 param(
-    [ValidateSet("check", "deploy", "restore", "smoke", "launch")]
+    [ValidateSet("check", "deploy", "restore", "smoke", "launch", "collect-logs")]
     [string]$Action = "check",
 
     [string]$SourceRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path,
@@ -13,7 +13,9 @@ param(
     [switch]$PiApi,
     [int]$NewImageWidth = 512,
     [int]$NewImageHeight = 512,
-    [int]$TimeoutSec = 5
+    [int]$TimeoutSec = 5,
+    [string]$LogsRoot = "D:\data\Pi-Coding-Fun\krita-logs",
+    [int]$ComfyLogCount = 5
 )
 
 $ErrorActionPreference = "Stop"
@@ -209,10 +211,88 @@ function Invoke-Launch {
     Write-Step "launched: $KritaExe $($arguments -join ' ')"
 }
 
+function Copy-LogFile {
+    param(
+        [string]$SourcePath,
+        [string]$DestDir,
+        [string]$DestName = "",
+        [System.Collections.ArrayList]$Summary
+    )
+    if (-not (Test-Path -LiteralPath $SourcePath)) {
+        [void]$Summary.Add("skip (missing): $SourcePath")
+        Write-Step "skip (missing): $SourcePath"
+        return
+    }
+    if ([string]::IsNullOrWhiteSpace($DestName)) {
+        $DestName = Split-Path -Leaf $SourcePath
+    }
+    $dest = Join-Path $DestDir $DestName
+    New-Item -ItemType Directory -Force -Path $DestDir | Out-Null
+    try {
+        Copy-Item -LiteralPath $SourcePath -Destination $dest -Force -ErrorAction Stop
+        $item = Get-Item -LiteralPath $SourcePath -Force
+        $bytes = $item.Length
+        $mtime = $item.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss")
+        [void]$Summary.Add("ok   ($bytes bytes, mtime $mtime): $SourcePath -> $dest")
+        Write-Step "ok   $DestName ($bytes bytes)"
+    } catch {
+        [void]$Summary.Add("fail ($($_.Exception.Message)): $SourcePath")
+        Write-Step "fail $SourcePath : $($_.Exception.Message)"
+    }
+}
+
+function Invoke-CollectLogs {
+    $timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
+    $destRoot = Join-Path $LogsRoot $timestamp
+    Assert-InsideDirectory $destRoot $LogsRoot
+    New-Item -ItemType Directory -Force -Path $destRoot | Out-Null
+    Write-Step "collect to: $destRoot"
+
+    $summary = [System.Collections.ArrayList]::new()
+    [void]$summary.Add("collected at: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')")
+    [void]$summary.Add("host: $env:COMPUTERNAME")
+    [void]$summary.Add("")
+
+    $kritaPluginRoot = Join-Path $env:APPDATA "krita\ai_diffusion"
+    $kritaDest = Join-Path $destRoot "krita"
+    Copy-LogFile -SourcePath (Join-Path $kritaPluginRoot "logs\client.log") -DestDir $kritaDest -Summary $summary
+    Copy-LogFile -SourcePath (Join-Path $kritaPluginRoot "logs\server.log") -DestDir $kritaDest -Summary $summary
+    Copy-LogFile -SourcePath (Join-Path $kritaPluginRoot "settings.json") -DestDir $kritaDest -Summary $summary
+
+    $comfyLogDir = Join-Path $env:APPDATA "ComfyUI\logs"
+    $comfyDest = Join-Path $destRoot "comfyui"
+    if (Test-Path -LiteralPath $comfyLogDir) {
+        $comfyFiles = Get-ChildItem -LiteralPath $comfyLogDir -Filter "comfyui*.log" -File |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First $ComfyLogCount
+        if ($comfyFiles.Count -eq 0) {
+            [void]$summary.Add("skip (no comfyui*.log): $comfyLogDir")
+            Write-Step "skip (no comfyui*.log): $comfyLogDir"
+        } else {
+            foreach ($file in $comfyFiles) {
+                Copy-LogFile -SourcePath $file.FullName -DestDir $comfyDest -Summary $summary
+            }
+        }
+    } else {
+        [void]$summary.Add("skip (missing dir): $comfyLogDir")
+        Write-Step "skip (missing dir): $comfyLogDir"
+    }
+
+    $piSmokeLog = Join-Path $SourceRoot "scripts\.pi_api_smoke.log"
+    $piDest = Join-Path $destRoot "pi"
+    Copy-LogFile -SourcePath $piSmokeLog -DestDir $piDest -Summary $summary
+
+    $summaryPath = Join-Path $destRoot "summary.txt"
+    $summary | Out-File -LiteralPath $summaryPath -Encoding utf8
+    Write-Step "summary: $summaryPath"
+    Write-Step "to discard later: Remove-Item -LiteralPath '$destRoot' -Recurse -Force"
+}
+
 switch ($Action) {
     "check" { Invoke-Check }
     "deploy" { Invoke-Deploy }
     "restore" { Invoke-Restore }
     "smoke" { Invoke-Smoke }
     "launch" { Invoke-Launch }
+    "collect-logs" { Invoke-CollectLogs }
 }

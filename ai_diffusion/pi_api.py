@@ -273,56 +273,34 @@ class PiApiHandler(BaseHTTPRequestHandler):
         return ApiResponse.ok(jobs_data)
 
     def _handle_generate(self, body: bytes):
-        model = _get_active_model()
-        if not model:
-            return ApiResponse.error("No active document")
-
-        try:
-            data = json.loads(body) if body else {}
-        except json.JSONDecodeError:
-            return ApiResponse.error("Invalid JSON body")
-
-        # Apply style
-        style_name = data.get("style")
-        if style_name:
-            styles_list = Styles.list().filtered()
-            matching = [s for s in styles_list if s.name == style_name]
-            if not matching:
-                available = [s.name for s in styles_list]
-                return ApiResponse.error(f"Style '{style_name}' not found. Available: {available}")
-            model.set_style(matching[0])
-
-        # Apply parameters
-        if "strength" in data:
-            model.strength = float(data["strength"])
-        if "seed" in data:
-            model.seed = int(data["seed"])
-            model.fixed_seed = True
-        if "batch_count" in data:
-            model.batch_count = int(data["batch_count"])
-
-        # Set prompts
-        prompt = data.get("prompt")
-        negative = data.get("negative_prompt")
-        if prompt is not None:
-            model.regions.positive = prompt
-        if negative is not None:
-            model.regions.negative = negative
-
-        # Trigger generation
-        try:
-            model.generate()
-        except Exception as e:
-            log.error(f"API generate failed: {e}")
-            return ApiResponse.error(f"Generation failed: {e}")
-
-        from .jobs import JobState
-        return ApiResponse.ok({
-            "message": "Generation queued",
-            "style": model.style.name,
-            "seed": model.seed,
-            "jobs_queued": model.jobs.count(JobState.queued),
-        })
+        # Removed in Stage 1 of the pi API redesign.
+        #
+        # The old POST /api/generate accepted style/prompt/seed and called
+        # `model.generate()` directly from the HTTP server thread. This is
+        # unsafe because:
+        #   * It touches Qt model state from a non-Qt thread.
+        #   * It bypasses the user's Generate button ("no surprise execution").
+        #   * It cannot be paired with a request_id / run_id for result lookup.
+        #
+        # The replacement is a two-step API (planned, not yet implemented):
+        #   POST /api/prepare   stores a pending parameter set, no execution.
+        #   POST /api/trigger   asks the main thread to consume the pending
+        #                       set and press Generate on behalf of the user.
+        #
+        # Until that lands, this endpoint must explicitly reject so that any
+        # stale harness gets a clear, structured error instead of accidentally
+        # firing generation. 410 Gone signals "this used to exist; do not
+        # retry; switch to the new endpoint".
+        del body  # intentionally not parsed; do not touch Qt state from here
+        log.warning(
+            "[pi API] POST /api/generate is gone (410). "
+            "Use POST /api/prepare + POST /api/trigger (planned)."
+        )
+        return ApiResponse.error(
+            "POST /api/generate has been removed. "
+            "Use POST /api/prepare + POST /api/trigger (planned).",
+            410,
+        )
 
 
 # ---------------------------------------------------------------------------

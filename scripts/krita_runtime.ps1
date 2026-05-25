@@ -27,6 +27,7 @@ $AllowList = @(
     "ai_diffusion\pi_api_bridge.py",
     "ai_diffusion\pi_external.py",
     "ai_diffusion\extension.py",
+    "ai_diffusion\model.py",
     "ai_diffusion\settings.py",
     "ai_diffusion\ui\diffusion.py"
 )

@@ -8,15 +8,36 @@ Runs on port 8900 by default.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import threading
 import traceback
+from datetime import datetime, timezone
 from http.server import HTTPServer, BaseHTTPRequestHandler
+from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 from . import pi_api_bridge, pi_external
 from .style import Styles
 from .util import client_logger as log
+
+
+# ---------------------------------------------------------------------------
+# Audit log
+# ---------------------------------------------------------------------------
+
+_AUDIT_PATH = Path(__file__).resolve().parent / ".pi_api_audit.jsonl"
+
+
+def _audit_log(entry: dict) -> None:
+    """Append one JSONL line to the audit log. Best-effort; never raises."""
+    try:
+        line = json.dumps(entry, ensure_ascii=False) + "\n"
+        with open(_AUDIT_PATH, "a", encoding="utf-8") as f:
+            f.write(line)
+    except Exception:
+        pass  # audit failure must never break the API
 
 _PORT = 8900
 _server: HTTPServer | None = None
@@ -91,6 +112,7 @@ class PiApiHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         route = self._get_route()
+        ts_start = datetime.now(timezone.utc)
         try:
             if route == "/api/status":
                 data, code, ct = self._handle_status()
@@ -115,6 +137,16 @@ class PiApiHandler(BaseHTTPRequestHandler):
             data, code, ct = ApiResponse.error(str(e), 500)
 
         self._send_response(data, code, ct)
+        elapsed = (datetime.now(timezone.utc) - ts_start).total_seconds() * 1000
+        _audit_log({
+            "ts": ts_start.isoformat(),
+            "method": "GET",
+            "path": route,
+            "status": code,
+            "bytes": len(data),
+            "elapsed_ms": round(elapsed, 1),
+            "ip": self.client_address[0],
+        })
 
     # ------------------------------------------------------------------
     # POST routes
@@ -122,19 +154,21 @@ class PiApiHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         route = self._get_route()
+        ts_start = datetime.now(timezone.utc)
+        body_raw = b""
         try:
             if route == "/api/generate":
-                body = self._read_body()
-                data, code, ct = self._handle_generate(body)
+                body_raw = self._read_body()
+                data, code, ct = self._handle_generate(body_raw)
             elif route == "/api/mode":
-                body = self._read_body()
-                data, code, ct = self._handle_set_mode(body)
+                body_raw = self._read_body()
+                data, code, ct = self._handle_set_mode(body_raw)
             elif route == "/api/prepare":
-                body = self._read_body()
-                data, code, ct = self._handle_prepare(body)
+                body_raw = self._read_body()
+                data, code, ct = self._handle_prepare(body_raw)
             elif route == "/api/trigger":
-                body = self._read_body()
-                data, code, ct = self._handle_trigger(body)
+                body_raw = self._read_body()
+                data, code, ct = self._handle_trigger(body_raw)
             else:
                 data, code, ct = ApiResponse.error("Not found", 404)
         except Exception as e:
@@ -142,6 +176,19 @@ class PiApiHandler(BaseHTTPRequestHandler):
             data, code, ct = ApiResponse.error(str(e), 500)
 
         self._send_response(data, code, ct)
+        elapsed = (datetime.now(timezone.utc) - ts_start).total_seconds() * 1000
+        entry = {
+            "ts": ts_start.isoformat(),
+            "method": "POST",
+            "path": route,
+            "status": code,
+            "bytes": len(data),
+            "elapsed_ms": round(elapsed, 1),
+            "ip": self.client_address[0],
+        }
+        if body_raw:
+            entry["body_hash"] = hashlib.md5(body_raw).hexdigest()[:8]
+        _audit_log(entry)
 
     # ------------------------------------------------------------------
     # OPTIONS (CORS preflight)
@@ -328,24 +375,6 @@ class PiApiHandler(BaseHTTPRequestHandler):
         return ApiResponse.ok({"mode": value})
 
     def _handle_generate(self, body: bytes):
-        # Removed in Stage 1 of the pi API redesign.
-        #
-        # The old POST /api/generate accepted style/prompt/seed and called
-        # `model.generate()` directly from the HTTP server thread. This is
-        # unsafe because:
-        #   * It touches Qt model state from a non-Qt thread.
-        #   * It bypasses the user's Generate button ("no surprise execution").
-        #   * It cannot be paired with a request_id / run_id for result lookup.
-        #
-        # The replacement is a two-step API (planned, not yet implemented):
-        #   POST /api/prepare   stores a pending parameter set, no execution.
-        #   POST /api/trigger   asks the main thread to consume the pending
-        #                       set and press Generate on behalf of the user.
-        #
-        # Until that lands, this endpoint must explicitly reject so that any
-        # stale harness gets a clear, structured error instead of accidentally
-        # firing generation. 410 Gone signals "this used to exist; do not
-        # retry; switch to the new endpoint".
         del body  # intentionally not parsed; do not touch Qt state from here
         log.warning(
             "[pi API] POST /api/generate is gone (410). "

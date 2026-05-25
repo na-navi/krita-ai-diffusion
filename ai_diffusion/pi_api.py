@@ -8,13 +8,13 @@ Runs on port 8900 by default.
 
 from __future__ import annotations
 
-import io
 import json
 import threading
 import traceback
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
+from . import pi_api_bridge, pi_external
 from .style import Styles
 from .util import client_logger as log
 
@@ -33,14 +33,13 @@ def _get_port() -> int:
     return settings.pi_api_port
 
 
-def _get_root():
-    from .root import root
-    return root
-
-
-def _get_active_model():
-    r = _get_root()
-    return r.model_for_active_document()
+# NOTE: This module no longer reaches into Qt or Krita state directly.
+# All Krita / model access goes through pi_api_bridge so it happens on the
+# main Qt thread. The two helpers below are kept only for handlers that have
+# not yet been migrated (none, as of Step 2) -- they are intentionally
+# unused so any new call site is easy to spot in review.
+_SNAPSHOT_TIMEOUT = 2.0
+_IMAGE_TIMEOUT = 5.0
 
 
 class ApiResponse:
@@ -103,6 +102,12 @@ class PiApiHandler(BaseHTTPRequestHandler):
                 data, code, ct = self._handle_result()
             elif route == "/api/jobs":
                 data, code, ct = self._handle_jobs()
+            elif route == "/api/capabilities":
+                data, code, ct = self._handle_capabilities()
+            elif route == "/api/snapshot":
+                data, code, ct = self._handle_snapshot()
+            elif route == "/api/mode":
+                data, code, ct = self._handle_get_mode()
             else:
                 data, code, ct = ApiResponse.error("Not found", 404)
         except Exception as e:
@@ -121,6 +126,9 @@ class PiApiHandler(BaseHTTPRequestHandler):
             if route == "/api/generate":
                 body = self._read_body()
                 data, code, ct = self._handle_generate(body)
+            elif route == "/api/mode":
+                body = self._read_body()
+                data, code, ct = self._handle_set_mode(body)
             else:
                 data, code, ct = ApiResponse.error("Not found", 404)
         except Exception as e:
@@ -145,35 +153,33 @@ class PiApiHandler(BaseHTTPRequestHandler):
     # ==================================================================
 
     def _handle_status(self):
-        r = _get_root()
-        conn = r.connection
-        model = _get_active_model()
+        snap = pi_api_bridge.request_snapshot(timeout=_SNAPSHOT_TIMEOUT)
+        if snap.get("error"):
+            return ApiResponse.error(f"snapshot failed: {snap['error']}", 503)
+        m = snap.get("model") or {}
 
         data = {
-            "connection": conn.state.name if conn.state else "unknown",
-            "has_document": model is not None,
+            # Connection state is not yet routed through the bridge; keep a
+            # conservative placeholder so existing clients still see the key.
+            "connection": "unknown",
+            "has_document": bool(m.get("has_document")),
         }
 
-        if not model:
+        if not m.get("has_document"):
             data["jobs"] = {"queued": 0, "executing": 0, "finished": 0}
             return ApiResponse.ok(data)
 
-        doc = model.document
-        data["document"] = {
-            "name": doc.filename or "Untitled",
-            "width": doc.extent[0],
-            "height": doc.extent[1],
-        }
-        data["style"] = model.style.name if model.style else None
-        data["workspace"] = model.workspace.name if model.workspace else None
-        data["strength"] = model.strength
-        data["seed"] = model.seed
-        data["error"] = str(model.error) if model.error and model.error.message else None
-        from .jobs import JobState
+        data["document"] = m.get("document")
+        data["style"] = m.get("style")
+        data["workspace"] = m.get("workspace")
+        data["strength"] = m.get("strength")
+        data["seed"] = m.get("seed")
+        data["error"] = m.get("error")
+        jobs = m.get("jobs") or {}
         data["jobs"] = {
-            "queued": model.jobs.count(JobState.queued),
-            "executing": model.jobs.count(JobState.executing),
-            "finished": model.jobs.count(JobState.finished),
+            "queued": jobs.get("queued", 0),
+            "executing": jobs.get("executing", 0),
+            "finished": jobs.get("finished", 0),
         }
 
         return ApiResponse.ok(data)
@@ -194,56 +200,43 @@ class PiApiHandler(BaseHTTPRequestHandler):
         return ApiResponse.ok({"styles": styles_data, "count": len(styles_data)})
 
     def _handle_canvas(self):
-        model = _get_active_model()
-        if not model:
-            return ApiResponse.error("No active document")
-
-        from .image import Bounds
-        extent = model.document.extent
-        bounds = Bounds(0, 0, *extent)
-        img = model.document.get_image(bounds)
-        if img is None:
-            return ApiResponse.error("Failed to get canvas image")
-
-        buf = io.BytesIO()
-        img.to_bytes(buf, format="PNG")
-        return ApiResponse.image(buf.getvalue(), "png")
+        result = pi_api_bridge.request_image("canvas", timeout=_IMAGE_TIMEOUT)
+        if result.get("error"):
+            code = int(result.get("http_code", 400))
+            return ApiResponse.error(result["error"], code)
+        data = result.get("bytes")
+        ct = result.get("content_type", "image/png")
+        if not data:
+            return ApiResponse.error("canvas returned no bytes", 500)
+        fmt = ct.split("/", 1)[1] if "/" in ct else "png"
+        return ApiResponse.image(data, fmt)
 
     def _handle_result(self):
-        model = _get_active_model()
-        if not model:
-            return ApiResponse.error("No active document")
-
         query = self._parse_query()
-        index = int(query.get("index", "0"))
-
-        from .jobs import JobState
-        finished = [j for j in model.jobs if j.state is JobState.finished]
-        if not finished:
-            return ApiResponse.error("No finished jobs", 404)
-
-        job = finished[-1]
+        params = {
+            "index": int(query.get("index", "0")),
+        }
         job_id = query.get("job_id")
         if job_id:
-            found = model.jobs.find(job_id)
-            if found:
-                job = found
+            params["job_id"] = job_id
 
-        results = job.results if hasattr(job, "results") else []
-        if not results:
-            return ApiResponse.error("Job has no result images", 404)
-
-        if index >= len(results):
-            return ApiResponse.error(f"Index {index} out of range (max {len(results)-1})")
-
-        img = results[index]
-        buf = io.BytesIO()
-        img.to_bytes(buf, format="PNG")
-        return ApiResponse.image(buf.getvalue(), "png")
+        result = pi_api_bridge.request_image("result", params=params, timeout=_IMAGE_TIMEOUT)
+        if result.get("error"):
+            code = int(result.get("http_code", 400))
+            return ApiResponse.error(result["error"], code)
+        data = result.get("bytes")
+        ct = result.get("content_type", "image/png")
+        if not data:
+            return ApiResponse.error("result returned no bytes", 500)
+        fmt = ct.split("/", 1)[1] if "/" in ct else "png"
+        return ApiResponse.image(data, fmt)
 
     def _handle_jobs(self):
-        model = _get_active_model()
-        if not model:
+        snap = pi_api_bridge.request_snapshot(timeout=_SNAPSHOT_TIMEOUT)
+        if snap.get("error"):
+            return ApiResponse.error(f"snapshot failed: {snap['error']}", 503)
+        m = snap.get("model") or {}
+        if not m.get("has_document"):
             return ApiResponse.ok({
                 "queued": 0,
                 "executing": 0,
@@ -251,26 +244,49 @@ class PiApiHandler(BaseHTTPRequestHandler):
                 "finished": [],
                 "has_document": False,
             })
-
-        from .jobs import JobState
-        jobs_data = {
-            "queued": model.jobs.count(JobState.queued),
-            "executing": model.jobs.count(JobState.executing),
-            "progress": model.progress,
-            "finished": [],
+        jobs = m.get("jobs") or {}
+        return ApiResponse.ok({
+            "queued": jobs.get("queued", 0),
+            "executing": jobs.get("executing", 0),
+            "progress": jobs.get("progress", 0.0),
+            "finished": jobs.get("recent", []),
             "has_document": True,
+        })
+
+    # ------------------------------------------------------------------
+    # Step 2 new endpoints: capabilities / snapshot / mode
+    # ------------------------------------------------------------------
+
+    def _handle_capabilities(self):
+        return ApiResponse.ok(pi_external.capabilities())
+
+    def _handle_snapshot(self):
+        # Combine the external (pure Python) store and the Qt model snapshot.
+        snap = pi_api_bridge.request_snapshot(timeout=_SNAPSHOT_TIMEOUT)
+        merged = {
+            "pi_external": pi_external.store.snapshot(),
+            "model": snap.get("model"),
         }
+        if snap.get("error"):
+            merged["snapshot_error"] = snap["error"]
+        return ApiResponse.ok(merged)
 
-        finished = [j for j in model.jobs if j.state is JobState.finished]
-        for job in finished[-10:]:
-            jobs_data["finished"].append({
-                "id": job.id,
-                "name": job.params.name if job.params else "",
-                "state": job.state.name if hasattr(job.state, "name") else str(job.state),
-                "result_count": len(job.results) if hasattr(job, "results") else 0,
-            })
+    def _handle_get_mode(self):
+        return ApiResponse.ok({"mode": pi_external.store.get_mode()})
 
-        return ApiResponse.ok(jobs_data)
+    def _handle_set_mode(self, body: bytes):
+        try:
+            data = json.loads(body) if body else {}
+        except json.JSONDecodeError:
+            return ApiResponse.error("Invalid JSON body")
+        mode = data.get("mode")
+        if not isinstance(mode, str):
+            return ApiResponse.error("body must contain string field 'mode'")
+        ok, value = pi_external.store.set_mode(mode)
+        if not ok:
+            return ApiResponse.error(value)
+        log.info(f"[pi API] mode set to {value!r} (session only)")
+        return ApiResponse.ok({"mode": value})
 
     def _handle_generate(self, body: bytes):
         # Removed in Stage 1 of the pi API redesign.

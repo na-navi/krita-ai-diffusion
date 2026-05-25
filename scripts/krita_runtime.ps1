@@ -24,6 +24,8 @@ $PluginName = "ai_diffusion"
 $DeployTarget = Join-Path $PykritaRoot $PluginName
 $AllowList = @(
     "ai_diffusion\pi_api.py",
+    "ai_diffusion\pi_api_bridge.py",
+    "ai_diffusion\pi_external.py",
     "ai_diffusion\extension.py",
     "ai_diffusion\settings.py",
     "ai_diffusion\ui\diffusion.py"

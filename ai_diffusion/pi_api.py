@@ -129,6 +129,12 @@ class PiApiHandler(BaseHTTPRequestHandler):
             elif route == "/api/mode":
                 body = self._read_body()
                 data, code, ct = self._handle_set_mode(body)
+            elif route == "/api/prepare":
+                body = self._read_body()
+                data, code, ct = self._handle_prepare(body)
+            elif route == "/api/trigger":
+                body = self._read_body()
+                data, code, ct = self._handle_trigger(body)
             else:
                 data, code, ct = ApiResponse.error("Not found", 404)
         except Exception as e:
@@ -270,6 +276,39 @@ class PiApiHandler(BaseHTTPRequestHandler):
         if snap.get("error"):
             merged["snapshot_error"] = snap["error"]
         return ApiResponse.ok(merged)
+
+    def _handle_prepare(self, body: bytes):
+        try:
+            data = json.loads(body) if body else {}
+        except json.JSONDecodeError:
+            return ApiResponse.error("Invalid JSON body")
+        if not isinstance(data, dict):
+            return ApiResponse.error("Body must be a JSON object")
+        result = pi_api_bridge.request_prepare(data, timeout=_SNAPSHOT_TIMEOUT)
+        if result.get("error"):
+            code = int(result.get("http_code", 400))
+            return ApiResponse.error(result["error"], code)
+        payload = result.get("data") or {}
+        code = int(result.get("http_code", 200))
+        if code != 200:
+            return ApiResponse.error(str(payload), code)
+        return ApiResponse.ok(payload)
+
+    def _handle_trigger(self, body: bytes):
+        try:
+            data = json.loads(body) if body else {}
+        except json.JSONDecodeError:
+            return ApiResponse.error("Invalid JSON body")
+        if not isinstance(data, dict):
+            return ApiResponse.error("Body must be a JSON object")
+        result = pi_api_bridge.request_trigger(data, timeout=_SNAPSHOT_TIMEOUT)
+        if result.get("error"):
+            code = int(result.get("http_code", 400))
+            return ApiResponse.error(result["error"], code)
+        payload = result.get("data") or {}
+        code = int(result.get("http_code", 202))
+        body_json = json.dumps({"status": "ok", "data": payload}).encode("utf-8")
+        return body_json, code, "application/json"
 
     def _handle_get_mode(self):
         return ApiResponse.ok({"mode": pi_external.store.get_mode()})

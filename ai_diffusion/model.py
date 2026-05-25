@@ -219,6 +219,22 @@ class Model(QObject, ObservableProperties):
             self.report_error(msg)
             return
 
+        # pi API external request hook. Only fires when the optional pi API
+        # bridge is loaded (i.e. KRITA_AI_PI_API=1 launch). When the user
+        # presses Generate without any pending request this is a no-op.
+        # Guarded with workspace == generation so live/upscale/animation are
+        # unaffected.
+        if self.workspace is Workspace.generation:
+            try:
+                from . import pi_external
+                pi_external.consume_pending_for_model(
+                    getattr(self._doc, "id", None),
+                    self._apply_pi_field,
+                    trigger="ui",
+                )
+            except Exception as e:  # pragma: no cover - never break normal Generate
+                util.client_logger.warning(f"[pi API] consume_pending failed: {e!r}")
+
         try:
             input, job_params, cond_orig = self._prepare_workflow()
         except Exception as e:
@@ -229,6 +245,23 @@ class Model(QObject, ObservableProperties):
             input, JobKind.diffusion, job_params, cond_orig, self.batch_count, queue_mode
         )
         eventloop.run(_report_errors(self, jobs))
+
+    def _apply_pi_field(self, key: str, value):
+        """Mutate self / self.regions for a whitelisted pi API field. Main thread."""
+        if key == "positive":
+            self.regions.positive = value
+        elif key == "negative":
+            self.regions.negative = value
+        elif key == "seed":
+            self.seed = int(value)
+            self.fixed_seed = True
+        elif key == "strength":
+            self.strength = float(value)
+        elif key == "style":
+            from .style import Styles
+            style = Styles.list().find(value)
+            if style is not None:
+                self.style = style
 
     def _prepare_workflow(self, dryrun=False):
         arch = self.arch
@@ -339,6 +372,18 @@ class Model(QObject, ObservableProperties):
                 await self._connection.client.cancel(to_cancel)
             queue_mode = QueueMode.back
 
+        # pi API: stamp pi_run_id once for the whole batch so all jobs from
+        # this _generate() call share a single run_id. Safe no-op when pi API
+        # is not active.
+        try:
+            from . import pi_external
+            _pi_run_id = pi_external.get_active_run_id()
+        except Exception:
+            _pi_run_id = None
+        if _pi_run_id:
+            params.metadata = dict(params.metadata)
+            params.metadata["pi_run_id"] = _pi_run_id
+
         for i in range(count):
             seed = sampling.seed + i * settings.batch_size
             params.seed = seed
@@ -351,9 +396,27 @@ class Model(QObject, ObservableProperties):
                     input.conditioning = next_prompt.conditioning
                     params.metadata = params.metadata | next_prompt.metadata
                     params.name = params.metadata.get("prompt_eval", params.name)
+                    # re-stamp pi_run_id because the dict was reassigned above
+                    if _pi_run_id:
+                        params.metadata["pi_run_id"] = _pi_run_id
             job = self.jobs.add(kind, copy(params))
             front = queue_mode is QueueMode.front
             await self._enqueue_job(job, input, front=front)
+            if _pi_run_id and job.id:
+                try:
+                    from . import pi_external
+                    pi_external.store.attach_job_id(_pi_run_id, job.id)
+                except Exception:
+                    pass
+
+        # End of batch: release the active-run pointer so a subsequent UI
+        # Generate without a fresh pending does not inherit this run_id.
+        if _pi_run_id:
+            try:
+                from . import pi_external
+                pi_external.end_active_run()
+            except Exception:
+                pass
 
         if self.workspace is not Workspace.custom:
             self._track_style_usage(self.style)

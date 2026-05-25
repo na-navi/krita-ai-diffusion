@@ -74,7 +74,12 @@ class AIToolsExtension(Extension):
             # and `_collect_model_snapshot` only ever touches Qt state here.
             from .pi_api_bridge import PiApiBridge, set_bridge
             from .pi_api import start as pi_api_start
-            set_bridge(PiApiBridge(_collect_model_snapshot, _collect_image))
+            set_bridge(PiApiBridge(
+                _collect_model_snapshot,
+                _collect_image,
+                _handle_prepare,
+                _handle_trigger,
+            ))
             pi_api_start()
             log.info("pi API server started (env KRITA_AI_PI_API=1)")
         except Exception as e:
@@ -116,6 +121,114 @@ class AIToolsExtension(Extension):
         )
         self._create_action(window, "toggle_workspace", actions.toggle_workspace)
         self._create_action(window, "toggle_edit_mode", actions.toggle_edit_mode)
+
+
+def _handle_prepare(body: dict) -> dict:
+    """Validate fields and stash as pending. Runs on the Qt main thread.
+
+    Body shape (from POST /api/prepare):
+      { "fields": {...}, "replace": bool, "ttl_seconds": float (optional) }
+    """
+    import time as _time
+    from . import pi_external
+
+    raw_fields = body.get("fields")
+    fields, msg = pi_external.validate_prepare_fields(raw_fields)
+    if fields is None:
+        return {"http_code": 400, "error": msg}
+
+    # style needs to exist in the local catalog. We are on the main thread so
+    # touching Styles.list() is safe.
+    if "style" in fields:
+        from .style import Styles
+        if Styles.list().find(fields["style"]) is None:
+            return {"http_code": 400, "error": f"unknown style {fields['style']!r}"}
+
+    try:
+        model = root.model_for_active_document()
+    except Exception as e:
+        return {"http_code": 503, "error": f"model lookup failed: {e!r}"}
+    if model is None:
+        return {"http_code": 409, "error": "no active document"}
+
+    from .jobs import JobState
+    if model.jobs.count(JobState.executing) > 0:
+        return {"http_code": 409, "error": "job currently executing"}
+
+    document_id = getattr(model.document, "id", "") or ""
+    replace = bool(body.get("replace", False))
+    ttl = float(body.get("ttl_seconds") or 0.0)
+    request = pi_external.PendingRequest(
+        request_id=pi_external.new_request_id(),
+        document_id=str(document_id),
+        fields=fields,
+        replace=replace,
+        created_at=_time.time(),
+        expires_at=(_time.time() + ttl) if ttl > 0 else 0.0,
+    )
+    ok, reason = pi_external.store.set_pending(request, replace=replace)
+    if not ok:
+        return {"http_code": 409, "error": reason}
+    return {
+        "http_code": 200,
+        "data": {
+            "request_id": request.request_id,
+            "document_id": request.document_id,
+            "fields": dict(request.fields),
+            "replace": request.replace,
+            "expires_at": request.expires_at,
+        },
+    }
+
+
+def _handle_trigger(body: dict) -> dict:
+    """Fire model.generate() on the main thread if mode==auto and pending exists."""
+    import time as _time
+    from . import pi_external
+
+    if pi_external.store.get_mode() != "auto":
+        return {"http_code": 409, "error": f"mode is {pi_external.store.get_mode()!r}; must be 'auto'"}
+
+    pending = pi_external.store.peek_pending()
+    if pending is None:
+        return {"http_code": 409, "error": "no pending request"}
+
+    request_id = pending.request_id
+    try:
+        model = root.model_for_active_document()
+    except Exception as e:
+        return {"http_code": 503, "error": f"model lookup failed: {e!r}"}
+    if model is None:
+        return {"http_code": 409, "error": "no active document"}
+
+    entry = pi_external.TriggerEntry(
+        request_id=request_id,
+        state="scheduled",
+        created_at=_time.time(),
+    )
+    pi_external.store.record_trigger(entry)
+
+    try:
+        # Same code path as the UI button. _generate() consumes pending and
+        # records the committed snapshot.
+        model.generate()
+    except Exception as e:
+        entry = pi_external.TriggerEntry(
+            request_id=request_id,
+            state="rejected",
+            reason=repr(e),
+            created_at=_time.time(),
+        )
+        pi_external.store.record_trigger(entry)
+        return {"http_code": 500, "error": f"generate failed: {e!r}"}
+
+    return {
+        "http_code": 202,
+        "data": {
+            "request_id": request_id,
+            "state": "scheduled",
+        },
+    }
 
 
 def _collect_image(kind: str, params: dict) -> dict:

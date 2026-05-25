@@ -271,7 +271,8 @@ def _collect_image(kind: str, params: dict) -> dict:
             if img is None:
                 return {"error": "Failed to get canvas image"}
             buf = io.BytesIO()
-            img.to_bytes(buf, format="PNG")
+            from .image import ImageFileFormat
+            buf.write(img.to_bytes(format=ImageFileFormat.png))
             return {"bytes": buf.getvalue(), "content_type": "image/png"}
         except Exception as e:
             return {"error": f"canvas build failed: {e!r}"}
@@ -296,7 +297,8 @@ def _collect_image(kind: str, params: dict) -> dict:
                 return {"error": f"Index {index} out of range (max {len(results)-1})"}
             img = results[index]
             buf = io.BytesIO()
-            img.to_bytes(buf, format="PNG")
+            from .image import ImageFileFormat
+            buf.write(img.to_bytes(format=ImageFileFormat.png))
             return {"bytes": buf.getvalue(), "content_type": "image/png"}
         except Exception as e:
             return {"error": f"result build failed: {e!r}"}

@@ -208,6 +208,23 @@ def _handle_trigger(body: dict) -> dict:
     )
     pi_external.store.record_trigger(entry)
 
+    # Re-stamp the pending with requested_trigger="api" so that the
+    # consume_pending_for_model() hook records the committed snapshot with
+    # trigger="api" instead of the default "ui" the Model._generate() hook
+    # passes. Everything else (request_id, document_id, fields, replace,
+    # timestamps) is preserved. We are on the Qt main thread here, so a
+    # peek+replace race against a concurrent UI Generate is impossible.
+    api_pending = pi_external.PendingRequest(
+        request_id=pending.request_id,
+        document_id=pending.document_id,
+        fields=dict(pending.fields),
+        replace=pending.replace,
+        created_at=pending.created_at,
+        expires_at=pending.expires_at,
+        requested_trigger="api",
+    )
+    pi_external.store.set_pending(api_pending, replace=True)
+
     try:
         # Same code path as the UI button. _generate() consumes pending and
         # records the committed snapshot.

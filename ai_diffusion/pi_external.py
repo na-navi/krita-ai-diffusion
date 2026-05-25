@@ -38,7 +38,7 @@ DEFAULT_MODE = "manual"
 ALLOWED_FIELDS = frozenset({"positive", "negative", "seed", "style", "strength"})
 
 # Default API surface version. Bumped when /api/* contracts change.
-API_VERSION = "step2-2026-05-25"
+API_VERSION = "step3.1-2026-05-25"
 
 
 @dataclass
@@ -49,6 +49,11 @@ class PendingRequest:
     replace: bool = False
     created_at: float = 0.0
     expires_at: float = 0.0  # 0 == no expiry; otherwise epoch seconds
+    # Trigger source the consumer should record into the committed snapshot.
+    # Empty means "let the caller of consume_pending_for_model() decide"
+    # (the model._generate() hook passes "ui"). _handle_trigger() sets this
+    # to "api" when it re-stamps the pending right before model.generate().
+    requested_trigger: str = ""
 
 
 @dataclass
@@ -281,13 +286,18 @@ def consume_pending_for_model(
     if failures:
         store.set_error("apply failures: " + "; ".join(failures))
 
+    # The pending's requested_trigger wins over the caller's hint. /api/trigger
+    # stamps "api" into the pending right before invoking model.generate(),
+    # so the committed snapshot reflects the real source even though the
+    # Model._generate() hook always passes trigger="ui".
+    effective_trigger = pending.requested_trigger or trigger
     run_id = new_run_id()
     snap = CommittedSnapshot(
         request_id=pending.request_id,
         document_id=pending.document_id,
         fields=applied,
         run_id=run_id,
-        trigger=trigger,
+        trigger=effective_trigger,
         committed_at=time.time(),
     )
     store.record_committed(snap)

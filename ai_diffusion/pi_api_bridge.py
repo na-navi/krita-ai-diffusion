@@ -36,6 +36,7 @@ class PiApiBridge(QObject):
     _image_request = pyqtSignal(object)
     _prepare_request = pyqtSignal(object)
     _trigger_request = pyqtSignal(object)
+    _prompt_request = pyqtSignal(object)
 
     def __init__(
         self,
@@ -43,6 +44,7 @@ class PiApiBridge(QObject):
         image_collector: Callable[[str, dict], dict[str, Any]] | None = None,
         prepare_handler: Callable[[dict], dict[str, Any]] | None = None,
         trigger_handler: Callable[[dict], dict[str, Any]] | None = None,
+        prompt_handler: Callable[[dict], dict[str, Any]] | None = None,
     ) -> None:
         super().__init__()
         self._collect = model_collector
@@ -51,12 +53,14 @@ class PiApiBridge(QObject):
         self._image_collector = image_collector
         self._prepare_handler = prepare_handler
         self._trigger_handler = trigger_handler
+        self._prompt_handler = prompt_handler
         # Affinity matters: the bridge must be constructed on the main thread
         # so these slots run there when invoked via QueuedConnection.
         self._snapshot_request.connect(self._on_snapshot_request, type=Qt.QueuedConnection)
         self._image_request.connect(self._on_image_request, type=Qt.QueuedConnection)
         self._prepare_request.connect(self._on_prepare_request, type=Qt.QueuedConnection)
         self._trigger_request.connect(self._on_trigger_request, type=Qt.QueuedConnection)
+        self._prompt_request.connect(self._on_prompt_request, type=Qt.QueuedConnection)
 
     def _on_snapshot_request(self, payload: tuple[threading.Event, dict]) -> None:
         event, container = payload
@@ -116,6 +120,21 @@ class PiApiBridge(QObject):
         finally:
             event.set()
 
+    def _on_prompt_request(self, payload: tuple[threading.Event, dict, dict]) -> None:
+        event, container, body = payload
+        try:
+            if self._prompt_handler is None:
+                container["error"] = "prompt handler not configured"
+            else:
+                result = self._prompt_handler(body)
+                container.update(result)
+                container.setdefault("error", None)
+        except Exception as e:
+            log.warning(f"[pi API] prompt handler failed: {e!r}")
+            container["error"] = repr(e)
+        finally:
+            event.set()
+
     # ------------------------------------------------------------------
     # Called from the HTTP thread.
     # ------------------------------------------------------------------
@@ -148,6 +167,14 @@ class PiApiBridge(QObject):
         event = threading.Event()
         container: dict[str, Any] = {}
         self._trigger_request.emit((event, container, body))
+        if not event.wait(timeout=timeout):
+            return {"error": "timeout"}
+        return container
+
+    def request_set_prompt(self, body: dict, timeout: float = 2.0) -> dict[str, Any]:
+        event = threading.Event()
+        container: dict[str, Any] = {}
+        self._prompt_request.emit((event, container, body))
         if not event.wait(timeout=timeout):
             return {"error": "timeout"}
         return container
@@ -194,3 +221,10 @@ def request_trigger(body: dict, timeout: float = 2.0) -> dict[str, Any]:
     if b is None:
         return {"error": "bridge not initialized"}
     return b.request_trigger(body, timeout=timeout)
+
+
+def request_set_prompt(body: dict, timeout: float = 2.0) -> dict[str, Any]:
+    b = _bridge
+    if b is None:
+        return {"error": "bridge not initialized"}
+    return b.request_set_prompt(body, timeout=timeout)

@@ -218,6 +218,7 @@ def capabilities() -> dict[str, Any]:
                 "GET /api/jobs",
                 "GET /api/canvas",
                 "GET /api/result",
+                "POST /api/prompt",
                 "POST /api/prepare",
                 "POST /api/trigger",
             ],

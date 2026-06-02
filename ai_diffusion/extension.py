@@ -74,7 +74,7 @@ class AIToolsExtension(Extension):
             # and `_collect_model_snapshot` only ever touches Qt state here.
             from .pi_api_bridge import PiApiBridge, set_bridge
             from .pi_api import start as pi_api_start
-            set_bridge(PiApiBridge(_collect_model_snapshot, _collect_image))
+            set_bridge(PiApiBridge(_collect_model_snapshot, _collect_image, prompt_handler=_set_model_prompt))
             pi_api_start()
             log.info("pi API server started (env KRITA_AI_PI_API=1)")
         except Exception as e:
@@ -172,6 +172,48 @@ def _collect_image(kind: str, params: dict) -> dict:
             return {"error": f"result build failed: {e!r}"}
 
     return {"error": f"unknown image kind {kind!r}"}
+
+
+def _set_model_prompt(body: dict) -> dict:
+    """Apply root prompt fields to the active model on the main thread."""
+    fields = body.get("fields") if isinstance(body, dict) else None
+    if not isinstance(fields, dict):
+        return {"error": "'fields' must be an object", "http_code": 400}
+    extra = sorted(key for key in fields if key not in {"positive", "negative"})
+    if extra:
+        return {"error": f"fields not allowed: {extra}", "http_code": 400}
+    if not any(key in fields for key in ("positive", "negative")):
+        return {"error": "fields must contain 'positive' or 'negative'", "http_code": 400}
+    for key, value in fields.items():
+        if not isinstance(value, str):
+            return {"error": f"field {key!r} must be string", "http_code": 400}
+
+    try:
+        model = root.model_for_active_document()
+    except Exception as e:
+        return {"error": f"model lookup failed: {e!r}", "http_code": 500}
+    if model is None:
+        return {"error": "No active document", "http_code": 404}
+
+    try:
+        if "positive" in fields:
+            model.regions.positive = fields["positive"]
+        if "negative" in fields:
+            model.regions.negative = fields["negative"]
+        return {
+            "data": {
+                "positive": str(model.regions.positive),
+                "negative": str(model.regions.negative),
+                "negative_enabled": bool(model.regions.negative_enabled),
+                "style": model.style.name if model.style else None,
+                "workspace": model.workspace.name if model.workspace else None,
+                "strength": float(model.strength),
+                "seed": int(model.seed),
+            },
+            "http_code": 200,
+        }
+    except Exception as e:
+        return {"error": f"prompt update failed: {e!r}", "http_code": 500}
 
 
 def _collect_model_snapshot() -> dict:

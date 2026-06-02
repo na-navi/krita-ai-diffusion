@@ -79,3 +79,48 @@ def test_handle_prompt_without_document_returns_404(monkeypatch):
 
     assert status == 404
     assert json.loads(body.decode("utf-8"))["status"] == "error"
+
+
+def test_handle_set_prompt_updates_live_prompt(monkeypatch):
+    captured = {}
+
+    def fake_request_set_prompt(body, timeout=2.0):  # noqa: ANN001, ARG001
+        captured.update(body)
+        return {
+            "data": {
+                "positive": "double exposure",
+                "negative": "lowres",
+                "negative_enabled": True,
+            },
+            "http_code": 200,
+        }
+
+    monkeypatch.setattr(pi_api.pi_api_bridge, "request_set_prompt", fake_request_set_prompt)
+    handler = object.__new__(pi_api.PiApiHandler)
+
+    body, status, content_type = handler._handle_set_prompt(
+        b'{"positive": "double exposure", "negative": "lowres"}'
+    )
+
+    assert status == 200
+    assert content_type == "application/json"
+    assert captured == {"fields": {"positive": "double exposure", "negative": "lowres"}}
+    assert json.loads(body.decode("utf-8")) == {
+        "status": "ok",
+        "data": {
+            "positive": "double exposure",
+            "negative": "lowres",
+            "negative_enabled": True,
+        },
+    }
+
+
+def test_handle_set_prompt_rejects_unknown_fields():
+    handler = object.__new__(pi_api.PiApiHandler)
+
+    body, status, _content_type = handler._handle_set_prompt(
+        b'{"positive": "test", "style": "anime"}'
+    )
+
+    assert status == 400
+    assert json.loads(body.decode("utf-8"))["status"] == "error"

@@ -171,6 +171,9 @@ class PiApiHandler(BaseHTTPRequestHandler):
             elif route == "/api/trigger":
                 body_raw = self._read_body()
                 data, code, ct = self._handle_trigger(body_raw)
+            elif route == "/api/prompt":
+                body_raw = self._read_body()
+                data, code, ct = self._handle_set_prompt(body_raw)
             else:
                 data, code, ct = ApiResponse.error("Not found", 404)
         except Exception as e:
@@ -250,6 +253,24 @@ class PiApiHandler(BaseHTTPRequestHandler):
         if prompt is None:
             return ApiResponse.error("Prompt fields are not available", 404)
         return ApiResponse.ok(prompt)
+
+    def _handle_set_prompt(self, body: bytes):
+        try:
+            data = json.loads(body) if body else {}
+        except json.JSONDecodeError:
+            return ApiResponse.error("Invalid JSON body")
+        fields, reason = _validate_prompt_update(data)
+        if fields is None:
+            return ApiResponse.error(reason)
+        result = pi_api_bridge.request_set_prompt({"fields": fields}, timeout=_SNAPSHOT_TIMEOUT)
+        if result.get("error"):
+            code = int(result.get("http_code", 400))
+            return ApiResponse.error(result["error"], code)
+        payload = result.get("data") or {}
+        code = int(result.get("http_code", 200))
+        if code != 200:
+            return ApiResponse.error(str(payload), code)
+        return ApiResponse.ok(payload)
 
     def _handle_styles(self):
         styles_list = Styles.list()
@@ -416,6 +437,24 @@ def _prompt_from_model_snapshot(model: dict) -> dict | None:
         if key in model and model[key] is not None:
             data[key] = model[key]
     return data
+
+
+def _validate_prompt_update(raw: object) -> tuple[dict[str, str] | None, str]:
+    if not isinstance(raw, dict):
+        return None, "Body must be a JSON object"
+    extra = sorted(key for key in raw if key not in {"positive", "negative"})
+    if extra:
+        return None, f"fields not allowed: {extra}"
+    fields: dict[str, str] = {}
+    for key in ("positive", "negative"):
+        if key in raw:
+            value = raw[key]
+            if not isinstance(value, str):
+                return None, f"field {key!r} must be string"
+            fields[key] = value
+    if not fields:
+        return None, "body must contain 'positive' or 'negative'"
+    return fields, "ok"
 
 
 # ---------------------------------------------------------------------------

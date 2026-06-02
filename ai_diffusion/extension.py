@@ -204,6 +204,11 @@ def _collect_model_snapshot() -> dict:
             "workspace": model.workspace.name if model.workspace else None,
             "strength": float(model.strength),
             "seed": int(model.seed),
+            "prompt": {
+                "positive": str(model.regions.positive),
+                "negative": str(model.regions.negative),
+                "negative_enabled": bool(model.regions.negative_enabled),
+            },
             "error": str(model.error) if model.error and model.error.message else None,
             "jobs": {
                 "queued": model.jobs.count(JobState.queued),

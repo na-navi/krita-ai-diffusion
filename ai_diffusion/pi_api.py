@@ -118,6 +118,8 @@ class PiApiHandler(BaseHTTPRequestHandler):
                 data, code, ct = self._handle_status()
             elif route == "/api/styles":
                 data, code, ct = self._handle_styles()
+            elif route == "/api/prompt":
+                data, code, ct = self._handle_prompt()
             elif route == "/api/canvas":
                 data, code, ct = self._handle_canvas()
             elif route == "/api/result":
@@ -236,6 +238,18 @@ class PiApiHandler(BaseHTTPRequestHandler):
         }
 
         return ApiResponse.ok(data)
+
+    def _handle_prompt(self):
+        snap = pi_api_bridge.request_snapshot(timeout=_SNAPSHOT_TIMEOUT)
+        if snap.get("error"):
+            return ApiResponse.error(f"snapshot failed: {snap['error']}", 503)
+        m = snap.get("model") or {}
+        if not m.get("has_document"):
+            return ApiResponse.error("No active document", 404)
+        prompt = _prompt_from_model_snapshot(m)
+        if prompt is None:
+            return ApiResponse.error("Prompt fields are not available", 404)
+        return ApiResponse.ok(prompt)
 
     def _handle_styles(self):
         styles_list = Styles.list()
@@ -385,6 +399,23 @@ class PiApiHandler(BaseHTTPRequestHandler):
             "Use POST /api/prepare + POST /api/trigger (planned).",
             410,
         )
+
+
+def _prompt_from_model_snapshot(model: dict) -> dict | None:
+    prompt = model.get("prompt")
+    if not isinstance(prompt, dict):
+        return None
+
+    data = {
+        "positive": str(prompt.get("positive", "") or ""),
+        "negative": str(prompt.get("negative", "") or ""),
+    }
+    if "negative_enabled" in prompt:
+        data["negative_enabled"] = bool(prompt.get("negative_enabled"))
+    for key in ("seed", "strength", "style", "workspace"):
+        if key in model and model[key] is not None:
+            data[key] = model[key]
+    return data
 
 
 # ---------------------------------------------------------------------------
